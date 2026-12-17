@@ -2,7 +2,10 @@ package passwordreset
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"time"
@@ -10,7 +13,7 @@ import (
 	"github.com/bootdotdev/learn-web-security/internal/database/dbgen"
 )
 
-const tokenTTL = 30 * 24 * time.Hour
+const tokenTTL = 15 * time.Minute
 
 type Token struct {
 	ID        int64
@@ -32,7 +35,11 @@ func NewStore(database *sql.DB) *Store {
 
 func (store *Store) Create(ctx context.Context, userID int64) (Token, error) {
 	now := store.now().UTC()
-	value := fmt.Sprintf("reset-%d-%d", userID, now.UnixNano())
+	var randomBytes [32]byte
+	if _, err := rand.Read(randomBytes[:]); err != nil {
+		return Token{}, err
+	}
+	value := hex.EncodeToString(randomBytes[:])
 	expiresAt := now.Add(tokenTTL)
 	if err := store.queries.CreatePasswordResetToken(ctx, dbgen.CreatePasswordResetTokenParams{
 		UserID:    userID,
@@ -41,15 +48,15 @@ func (store *Store) Create(ctx context.Context, userID int64) (Token, error) {
 	}); err != nil {
 		return Token{}, fmt.Errorf("create password reset token: %w", err)
 	}
-	token, found, err := store.Validate(ctx, value)
+	bytes, found, err := store.Validate(ctx, value)
 	if err != nil {
 		return Token{}, err
 	}
 	if !found {
 		return Token{}, errors.New("created password reset token was not found")
 	}
-	token.Value = value
-	return token, nil
+	bytes.Value = value
+	return bytes, nil
 }
 
 func (store *Store) Validate(ctx context.Context, value string) (Token, bool, error) {
@@ -119,7 +126,8 @@ func (store *Store) ResetPassword(ctx context.Context, value, passwordHash strin
 }
 
 func hashToken(value string) string {
-	return value
+	sum := sha256.Sum256([]byte(value))
+	return fmt.Sprintf("%x", sum)
 }
 
 func formatTimestamp(timestamp time.Time) string {
